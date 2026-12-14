@@ -1,0 +1,98 @@
+from pathlib import Path
+import zipfile
+from docx import Document
+
+root = Path("/mnt/data/Task_5_Python_REST_API")
+(root / "app").mkdir(parents=True, exist_ok=True)
+(root / "tests").mkdir(parents=True, exist_ok=True)
+
+files = {
+"app/__init__.py": "",
+"app/database.py": '''import os
+import sqlite3
+from pathlib import Path
+
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "tasks.db"
+
+
+def get_db_path():
+    """Return the database path, allowing tests to use a temporary database."""
+    return Path(os.getenv("DATABASE_PATH", str(DEFAULT_DB_PATH)))
+
+
+def get_connection():
+    path = get_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def init_db():
+    """Create the tasks table if it does not already exist."""
+    with get_connection() as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                completed INTEGER NOT NULL DEFAULT 0
+                    CHECK (completed IN (0, 1)),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        connection.commit()
+''',
+"app/schemas.py": '''from pydantic import BaseModel, ConfigDict, Field
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    completed: bool = False
+
+
+class TaskUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    completed: bool | None = None
+
+
+class TaskResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    description: str
+    completed: bool
+    created_at: str
+''',
+"app/auth.py": '''import os
+import secrets
+
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def require_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    """Require a valid Bearer token for protected endpoints."""
+    expected_token = os.getenv("API_TOKEN", "dev-secret-change-me")
+
+    if credentials is None or not secrets.compare_digest(
+        credentials.credentials, expected_token
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return True
+''',
+"app/main.py": '''from contextlib import asynccontextmanager
+import sqlite3
